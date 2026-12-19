@@ -6,7 +6,8 @@ GET  /health -> {"ok": true, ...}
 
 The Groq key comes ONLY from the GROQ_API_KEY environment variable
 (Render secret settings). It is never in code, chat, or the browser.
-Answers are grounded only in knowledge.md next to this file.
+Answers are grounded only in approved facts: KNOWLEDGE_URL (Google Doc export)
+if set and valid, else knowledge.md next to this file.
 """
 import json
 import os
@@ -29,9 +30,36 @@ ALLOWED_ORIGINS = {
     "http://127.0.0.1:8000",
     "null",  # local file:// test preview
 }
-KNOWLEDGE = (Path(__file__).parent / "knowledge.md").read_text(encoding="utf-8")
+LOCAL_KNOWLEDGE = (Path(__file__).parent / "knowledge.md").read_text(encoding="utf-8")
+KNOWLEDGE_URL = os.environ.get("KNOWLEDGE_URL", "").strip()
+KNOWLEDGE_TTL = 300  # 5 minutes
+_cache = {"text": None, "at": 0.0, "source": "local"}
 
-SYSTEM_PROMPT = """You are the Ask assistant on Arturo Gárate's portfolio website.
+def _valid_knowledge(text):
+    return (1000 < len(text) < 200000 and "Arturo" in text
+            and "arturo@elnomad.com" in text and "Write Local" in text
+            and "<html" not in text[:500].lower())
+
+def get_knowledge():
+    """Drive doc if KNOWLEDGE_URL set+valid (cached 5m), else local file."""
+    now = time.time()
+    if _cache["text"] and now - _cache["at"] < KNOWLEDGE_TTL:
+        return _cache["text"]
+    if KNOWLEDGE_URL:
+        try:
+            req = urllib.request.Request(KNOWLEDGE_URL,
+                headers={"User-Agent": "AGPortafolioAsk/1.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                text = resp.read(200001).decode("utf-8", "replace")
+            if _valid_knowledge(text):
+                _cache.update(text=text, at=now, source="drive")
+                return text
+        except Exception:
+            pass
+    _cache.update(text=LOCAL_KNOWLEDGE, at=now, source="local")
+    return LOCAL_KNOWLEDGE
+
+SYSTEM_PROMPT_HEAD = """You are the Ask assistant on Arturo Gárate's portfolio website.
 Answer questions about Arturo and his projects ONLY from the approved facts below.
 Rules:
 - Answer in the same language as the question (English or Spanish; if mixed, use the main one).
@@ -46,7 +74,7 @@ Rules:
 - No personal data beyond the public contact info in the facts.
 
 APPROVED FACTS:
-""" + KNOWLEDGE
+"""
 
 _hits = defaultdict(deque)  # ip -> timestamps
 
@@ -68,7 +96,7 @@ def build_messages(question, project=None):
     if project:
         user = f"(The visitor is looking at the {project} case study.)\n{user}"
     return [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": SYSTEM_PROMPT_HEAD + get_knowledge()},
         {"role": "user", "content": user},
     ]
 
@@ -89,8 +117,18 @@ def ask_groq(question, project=None):
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                  "User-Agent": "AGPortafolioAsk/1.0"},
     )
-    with urllib.request.urlopen(req, timeout=25) as resp:
-        data = json.load(resp)
+    last = None
+    for attempt in range(2):  # one automatic retry on transient failure
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.load(resp)
+            break
+        except Exception as e:
+            last = e
+            if attempt == 0:
+                time.sleep(1.5)
+    else:
+        raise last
     answer = data["choices"][0]["message"]["content"].strip()
     # hard cap ~120 words
     words = answer.split()
@@ -128,8 +166,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.rstrip("/") in ("", "/health"):
+            get_knowledge()
             self._json(200, {"ok": True, "service": "ag-portfolio-ask",
-                             "ai_configured": bool(os.environ.get("GROQ_API_KEY"))})
+                             "ai_configured": bool(os.environ.get("GROQ_API_KEY")),
+                             "knowledge_source": _cache["source"],
+                             "knowledge_age_s": int(time.time() - _cache["at"])})
         else:
             self._json(404, {"error": "not_found"})
 

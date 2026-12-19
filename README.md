@@ -35,3 +35,13 @@ curl localhost:10000/health
 curl -X POST localhost:10000/ask -H 'Content-Type: application/json' -d '{"question":"What is Write Local?"}'
 ```
 Without a key, `/ask` returns a graceful "not connected yet" message — by design.
+
+## Drive-connected brain (v4 test)
+Set Render env `KNOWLEDGE_URL` to the Google Doc plain-text export URL:
+`https://docs.google.com/document/d/<DOC_ID>/export?format=txt`
+Server caches 5 minutes, validates content, falls back to local
+`knowledge.md` on any failure. `/health` reports knowledge_source drive/local.
+Doc must be shared "anyone with link can view" for Render (no Google login)
+to read it — facts in it are portfolio-public, but anyone with link can read;
+editing stays restricted to people Arturo gives edit access. Approved facts only.
+Groq calls retry once automatically on transient failure.
