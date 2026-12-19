@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: ag-portfolio-ask
+    runtime: python
+    plan: free
+    buildCommand: "true"
+    startCommand: python3 server.py
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false
