@@ -20,6 +20,11 @@ Tiny free server that powers the portfolio Ask box. Visitor asks anything
    If Render gives a different URL, update `ASK_ENDPOINT` in the portfolio `index.html`.
 5. Test: open `https://ag-portfolio-ask.onrender.com/health` — should say `"ok": true`.
 
+## v3 (Dec 19, 2026)
+- knowledge.md: added ~40 common hiring/portfolio questions with approved short answers (EN, key ES), plus v8 El Nomad/ByDesign chapter facts.
+- server.py: warm-direct voice rules, lead-with-answer + proof, useful next step, no consultant jargon.
+- Deploy: push backend repo, then Render -> Manual Deploy -> Deploy latest commit (public-repo connection does not auto-deploy).
+
 ## Update the facts
 Edit `knowledge.md`, push, Render redeploys. That file is the only source the AI may use.
 
