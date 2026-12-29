@@ -59,10 +59,36 @@ def get_knowledge():
     _cache.update(text=LOCAL_KNOWLEDGE, at=now, source="local")
     return LOCAL_KNOWLEDGE
 
+
+def select_knowledge(question, project=None):
+    """Send only relevant brain sections to Groq (free-tier token limits).
+    Full brain stays in Drive; prompt gets language rule + matching case/Q&A."""
+    text = get_knowledge()
+    # split into chunks by headings / Q blocks, keep order
+    parts = re.split(r"(?=\n#{2,3} |\nQ: |\nES: |\n### )", text)
+    q = (question + " " + (project or "")).lower()
+    keywords = [w for w in re.findall(r"[a-záéíóúñ]{4,}", q)]
+    always = ("language rule", "portfolio today", "guardrails", "not in the portfolio", "arturo gárate — approved")
+    scored = []
+    for i, part in enumerate(parts):
+        low = part.lower()
+        score = sum(3 for k in keywords if k in low)
+        if project and project.lower() in low: score += 20
+        if any(a in low[:200] for a in always): score += 50
+        if "ready answers" in low[:200] and any(w in q for w in ("hire","content","interview","role","team","collaborat","ambigu","manager","contratar","equipo")): score += 30
+        scored.append((score, i, part))
+    chosen, total = [], 0
+    for score, i, part in sorted(scored, reverse=True):
+        if score <= 0 and total > 6000: continue
+        if total + len(part) > 13000: continue
+        chosen.append((i, part)); total += len(part)
+        if total > 11000: break
+    return "\n".join(part for _, part in sorted(chosen))[:14000]
+
 SYSTEM_PROMPT_HEAD = """You are the Ask assistant on Arturo Gárate's portfolio website.
 Answer questions about Arturo and his projects ONLY from the approved facts below.
 Rules:
-- Answer in the same language as the question (English or Spanish; if mixed, use the main one).
+- LANGUAGE RULE, highest priority: answer ONLY in the same language as the question. English question = English answer, even about El Nomad/Ecuador/Spanish cases. Spanish question = Spanish answer. Case names or quoted Spanish examples never change the answer language. If mixed, use the main language.
 - Voice: warm and direct, like Arturo talking over a cafecito. Plain words, short sentences, specific numbers when they exist. 2-4 sentences, under 120 words. No hype, no consultant jargon (never: leverage, synergy, productized, fractional, run-rate).
 - Lead with the answer, then the proof (a number, a case, a name). One idea at a time.
 - If a Common questions answer below matches, use its facts and shape; adapt wording to the question, keep it short.
@@ -95,9 +121,10 @@ def build_messages(question, project=None):
     user = question.strip()
     if project:
         user = f"(The visitor is looking at the {project} case study.)\n{user}"
+    lang = "Spanish" if detect_lang(question) == "es" else "English"
     return [
-        {"role": "system", "content": SYSTEM_PROMPT_HEAD + get_knowledge()},
-        {"role": "user", "content": user},
+        {"role": "system", "content": SYSTEM_PROMPT_HEAD + select_knowledge(question, project)},
+        {"role": "user", "content": user + f"\n\n[ANSWER LANGUAGE: {lang} only. Match the question language exactly.]"},
     ]
 
 
@@ -137,8 +164,12 @@ def ask_groq(question, project=None):
     return answer
 
 
+ES_WORDS = r"\b(qué|que|cómo|como|cuál|cual|por qué|porque|cuánto|cuanto|dónde|donde|quién|quien|cuéntame|cuentame|háblame|hablame|resultado|problema|hizo|trabajo|experiencia|contratar|contacto|español|caso|estudio|investigación|investigacion|decisión|decision|rol|empresa|gracias|hola)\b"
+EN_WORDS = r"\b(what|how|why|when|where|who|tell|about|problem|outcome|result|research|decision|role|work|experience|hire|contact|case|study|did|does|was|were|the|and|for)\b"
 def detect_lang(text):
-    return "es" if re.search(r"[¿¡ñáéíóú]|\b(qué|cómo|cuál|por qué|cuánto|dónde|quién)\b", text, re.I) else "en"
+    es = len(re.findall(r"[¿¡ñáéíóú]", text)) * 2 + len(re.findall(ES_WORDS, text, re.I))
+    en = len(re.findall(EN_WORDS, text, re.I))
+    return "es" if es > en else "en"
 
 
 class Handler(BaseHTTPRequestHandler):
