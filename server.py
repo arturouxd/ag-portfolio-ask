@@ -74,16 +74,18 @@ def select_knowledge(question, project=None):
         low = part.lower()
         score = sum(3 for k in keywords if k in low)
         if project and project.lower() in low: score += 20
-        if any(a in low[:200] for a in always): score += 50
+        for case in ("write local","el nomad","bydesign","made of magic","flow cleanrooms"):
+            if case in q and case in low[:300]: score += 100
+        if any(a in low[:200] for a in always): score += 40
         if "ready answers" in low[:200] and any(w in q for w in ("hire","content","interview","role","team","collaborat","ambigu","manager","contratar","equipo")): score += 30
         scored.append((score, i, part))
     chosen, total = [], 0
     for score, i, part in sorted(scored, reverse=True):
-        if score <= 0 and total > 6000: continue
-        if total + len(part) > 13000: continue
+        if score <= 0 and total > 3000: continue
+        if total + len(part) > 6500: continue
         chosen.append((i, part)); total += len(part)
-        if total > 11000: break
-    return "\n".join(part for _, part in sorted(chosen))[:14000]
+        if total > 5500: break
+    return "\n".join(part for _, part in sorted(chosen))[:7000]
 
 SYSTEM_PROMPT_HEAD = """You are the Ask assistant on Arturo Gárate's portfolio website.
 Answer questions about Arturo and his projects ONLY from the approved facts below.
@@ -128,36 +130,41 @@ def build_messages(question, project=None):
     ]
 
 
+MODELS = [MODEL, "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
+LAST_ERROR = {"code": None}
+
+def _groq_once(key, model, messages):
+    body = json.dumps({"model": model, "messages": messages,
+        "temperature": 0.3, "max_tokens": 300}).encode()
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/chat/completions", data=body,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                 "User-Agent": "AGPortafolioAsk/1.0"})
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        return json.load(resp)
+
 def ask_groq(question, project=None):
     key = os.environ.get("GROQ_API_KEY")
     if not key:
         raise RuntimeError("no_key")
-    body = json.dumps({
-        "model": MODEL,
-        "messages": build_messages(question, project),
-        "temperature": 0.3,
-        "max_tokens": 300,
-    }).encode()
-    req = urllib.request.Request(
-        "https://api.groq.com/openai/v1/chat/completions",
-        data=body,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                 "User-Agent": "AGPortafolioAsk/1.0"},
-    )
+    messages = build_messages(question, project)
     last = None
-    for attempt in range(2):  # one automatic retry on transient failure
+    for model in dict.fromkeys(MODELS):  # per-model free quotas: fall back on 429
         try:
-            with urllib.request.urlopen(req, timeout=25) as resp:
-                data = json.load(resp)
+            data = _groq_once(key, model, messages)
+            LAST_ERROR["code"] = None
             break
+        except urllib.error.HTTPError as e:
+            last = e; LAST_ERROR["code"] = e.code
+            if e.code in (400, 401, 403, 404, 413, 429):
+                continue  # try next model / smaller quota bucket
+            time.sleep(1.5)
         except Exception as e:
-            last = e
-            if attempt == 0:
-                time.sleep(1.5)
+            last = e; LAST_ERROR["code"] = type(e).__name__
+            time.sleep(1.0)
     else:
         raise last
     answer = data["choices"][0]["message"]["content"].strip()
-    # hard cap ~120 words
     words = answer.split()
     if len(words) > 140:
         answer = " ".join(words[:140]).rstrip(",;:") + "…"
@@ -201,7 +208,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "service": "ag-portfolio-ask",
                              "ai_configured": bool(os.environ.get("GROQ_API_KEY")),
                              "knowledge_source": _cache["source"],
-                             "knowledge_age_s": int(time.time() - _cache["at"])})
+                             "knowledge_age_s": int(time.time() - _cache["at"]),
+                             "last_ai_error": LAST_ERROR["code"]})
         else:
             self._json(404, {"error": "not_found"})
 
